@@ -1,0 +1,590 @@
+/**
+ * Recruitment AI Agent - Backend v7
+ * Enhanced Features:
+ * - Job status checking (accepting applications?)
+ * - Profile autofill from resume
+ * - Direct apply redirects to LinkedIn
+ * - User preference saving
+ * - Comprehensive reporting
+ */
+
+const express = require('express');
+const multer = require('multer');
+const fs = require('fs');
+const path = require('path');
+require('dotenv').config();
+
+// OpenAI Setup
+const { Anthropic } = require('@anthropic-ai/sdk');
+const client = new Anthropic({
+  apiKey: process.env.ANTHROPIC_API_KEY
+});
+
+// Setup Express
+const app = express();
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb' }));
+app.use(express.static('public'));
+
+// File upload
+const upload = multer({ 
+  dest: 'uploads/',
+  limits: { fileSize: 25 * 1024 * 1024 }
+});
+
+// ============================================================================
+// USER PROFILE AUTOFILL & PREFERENCES
+// ============================================================================
+
+/**
+ * Save user preferences to file
+ */
+function saveUserPreferences(email, preferences) {
+  const prefsFile = `data/prefs_${email.replace(/[^a-z0-9]/gi, '_')}.json`;
+  
+  // Create data directory if doesn't exist
+  if (!fs.existsSync('data')) {
+    fs.mkdirSync('data');
+  }
+
+  fs.writeFileSync(prefsFile, JSON.stringify(preferences, null, 2));
+  console.log(`✅ Saved preferences for ${email}`);
+}
+
+/**
+ * Load saved user preferences
+ */
+function loadUserPreferences(email) {
+  const prefsFile = `data/prefs_${email.replace(/[^a-z0-9]/gi, '_')}.json`;
+  
+  if (fs.existsSync(prefsFile)) {
+    const prefs = JSON.parse(fs.readFileSync(prefsFile, 'utf-8'));
+    console.log(`✅ Loaded preferences for ${email}`);
+    return prefs;
+  }
+  
+  return null;
+}
+
+// ============================================================================
+// JOB STATUS CHECKING
+// ============================================================================
+
+/**
+ * Check if job is still accepting applications
+ * In production, would query LinkedIn API or job board API
+ */
+async function checkJobStatus(jobId, jobTitle, company) {
+  try {
+    // For MVP: Check against a list of known closed jobs
+    // In production: Query LinkedIn API or Greenhouse/other ATS
+    
+    const closedJobsFile = 'data/closed_jobs.json';
+    
+    if (fs.existsSync(closedJobsFile)) {
+      const closedJobs = JSON.parse(fs.readFileSync(closedJobsFile, 'utf-8'));
+      
+      const isClosed = closedJobs.some(job => 
+        job.id === jobId || 
+        (job.title === jobTitle && job.company === company)
+      );
+      
+      if (isClosed) {
+        console.log(`⚠️  Job closed: ${jobTitle} at ${company}`);
+        return {
+          acceptingApplications: false,
+          reason: 'Position no longer accepting applications'
+        };
+      }
+    }
+    
+    // Default: assume open if not in closed list
+    return {
+      acceptingApplications: true,
+      lastChecked: new Date().toISOString()
+    };
+    
+  } catch (error) {
+    console.error('Error checking job status:', error);
+    // Default to open if check fails
+    return { acceptingApplications: true };
+  }
+}
+
+/**
+ * Filter out closed jobs from results
+ */
+async function filterClosedJobs(jobs) {
+  const filtered = [];
+  
+  for (const job of jobs) {
+    const status = await checkJobStatus(job.id, job.title, job.company);
+    
+    if (status.acceptingApplications) {
+      filtered.push({
+        ...job,
+        acceptingApplications: true
+      });
+    } else {
+      // Include but mark as closed
+      filtered.push({
+        ...job,
+        acceptingApplications: false,
+        statusReason: status.reason
+      });
+    }
+  }
+  
+  return filtered;
+}
+
+// ============================================================================
+// RESUME PARSING WITH AI
+// ============================================================================
+
+/**
+ * Parse resume and extract profile
+ */
+async function analyzeResumeWithClaude(resumeText) {
+  const prompt = `Analyze this resume and extract key professional information.
+
+RESUME:
+${resumeText}
+
+Extract and return ONLY valid JSON (no markdown, no backticks):
+{
+  "name": "person's full name from resume",
+  "currentRole": "current/most recent job title",
+  "yearsExperience": "total years as number",
+  "skills": ["skill1", "skill2", "skill3", "skill4"],
+  "targetRoles": ["ideal next role 1", "ideal next role 2"],
+  "companies": ["company1", "company2"],
+  "education": ["degree and school"],
+  "keyStrengths": ["strength1", "strength2", "strength3"]
+}
+
+IMPORTANT: Return ONLY the JSON object. No other text.`;
+
+  try {
+    const message = await client.messages.create({
+      model: 'claude-3-5-sonnet-20241022',
+      max_tokens: 1024,
+      messages: [
+        { role: 'user', content: prompt }
+      ]
+    });
+
+    const responseText = message.content[0].type === 'text' 
+      ? message.content[0].text 
+      : '';
+
+    const cleanText = responseText
+      .replace(/```json\n?/g, '')
+      .replace(/```\n?/g, '')
+      .trim();
+
+    const profile = JSON.parse(cleanText);
+    
+    console.log(`\n✅ Profile extracted:`);
+    console.log(`   Name: ${profile.name}`);
+    console.log(`   Role: ${profile.currentRole}`);
+    console.log(`   Experience: ${profile.yearsExperience}\n`);
+
+    return {
+      name: profile.name || 'Professional',
+      currentRole: profile.currentRole || 'Professional',
+      yearsExperience: parseInt(profile.yearsExperience) || 0,
+      skills: profile.skills || [],
+      targetRoles: profile.targetRoles || [],
+      companies: profile.companies || [],
+      education: profile.education || [],
+      keyStrengths: profile.keyStrengths || []
+    };
+
+  } catch (error) {
+    console.error('Resume analysis error:', error.message);
+    
+    // Return default profile
+    return {
+      name: 'Professional',
+      currentRole: 'Experienced Professional',
+      yearsExperience: 10,
+      skills: ['Professional Skills', 'Leadership', 'Technical Expertise'],
+      targetRoles: ['Senior Role', 'Leadership Position'],
+      companies: ['Various Companies'],
+      education: ['Relevant Education'],
+      keyStrengths: ['Problem Solving', 'Team Management']
+    };
+  }
+}
+
+// ============================================================================
+// JOB MATCHING WITH LOCATION FILTER
+// ============================================================================
+
+/**
+ * Generate and filter job matches based on location preference
+ */
+function generateJobMatches(profile, targetRoles, locationPreference) {
+  // Mock LinkedIn job data with location types
+  const allJobs = [
+    {
+      id: 'linkedin_001',
+      title: 'VP of Infrastructure',
+      company: 'Databricks',
+      location: 'San Francisco, CA',
+      locationType: 'onsite',
+      salary: '$250K - $350K',
+      matchScore: 92,
+      culture: 'Fast-paced, innovative',
+      glassdoor: 4.3,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3123456789/?alternateUrl=true'
+    },
+    {
+      id: 'linkedin_002',
+      title: 'Director of Infrastructure',
+      company: 'Scale AI',
+      location: 'Remote',
+      locationType: 'remote',
+      salary: '$200K - $280K',
+      matchScore: 88,
+      culture: 'Collaborative, growth-focused',
+      glassdoor: 4.1,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3234567890/?alternateUrl=true'
+    },
+    {
+      id: 'linkedin_003',
+      title: 'Head of Platform Engineering',
+      company: 'Notion',
+      location: 'San Francisco, CA (Hybrid)',
+      locationType: 'hybrid',
+      salary: '$210K - $290K',
+      matchScore: 85,
+      culture: 'Creative, user-centric',
+      glassdoor: 4.0,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3345678901/?alternateUrl=true'
+    },
+    {
+      id: 'linkedin_004',
+      title: 'VP Engineering',
+      company: 'Stripe',
+      location: 'San Francisco, CA',
+      locationType: 'onsite',
+      salary: '$260K - $360K',
+      matchScore: 82,
+      culture: 'Excellence-focused, technical',
+      glassdoor: 4.2,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3456789012/?alternateUrl=true'
+    },
+    {
+      id: 'linkedin_005',
+      title: 'Director of Cloud Operations',
+      company: 'Rippling',
+      location: 'Remote',
+      locationType: 'remote',
+      salary: '$190K - $260K',
+      matchScore: 80,
+      culture: 'Building products, global team',
+      glassdoor: 4.0,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3567890123/?alternateUrl=true'
+    },
+    {
+      id: 'linkedin_006',
+      title: 'Senior Engineering Manager',
+      company: 'Figma',
+      location: 'San Francisco, CA (Hybrid)',
+      locationType: 'hybrid',
+      salary: '$220K - $300K',
+      matchScore: 78,
+      culture: 'Design-focused, inclusive',
+      glassdoor: 4.2,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3678901234/?alternateUrl=true'
+    },
+    {
+      id: 'linkedin_007',
+      title: 'Technical Director',
+      company: 'Canva',
+      location: 'Remote',
+      locationType: 'remote',
+      salary: '$200K - $280K',
+      matchScore: 76,
+      culture: 'Creative, entrepreneurial',
+      glassdoor: 3.9,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3789012345/?alternateUrl=true'
+    },
+    {
+      id: 'linkedin_008',
+      title: 'VP Product Engineering',
+      company: 'Slack',
+      location: 'San Francisco, CA (Hybrid)',
+      locationType: 'hybrid',
+      salary: '$240K - $320K',
+      matchScore: 74,
+      culture: 'Collaborative, customer-obsessed',
+      glassdoor: 4.1,
+      linkedinUrl: 'https://www.linkedin.com/jobs/view/3890123456/?alternateUrl=true'
+    }
+  ];
+
+  // Filter by location preference
+  let filtered = allJobs;
+
+  if (locationPreference && locationPreference !== 'all') {
+    if (locationPreference === 'remote') {
+      filtered = filtered.filter(j => j.locationType === 'remote');
+    } else if (locationPreference === 'onsite') {
+      filtered = filtered.filter(j => j.locationType === 'onsite');
+    } else if (locationPreference === 'hybrid') {
+      filtered = filtered.filter(j => j.locationType === 'hybrid');
+    }
+  }
+
+  // Boost score if target role matches
+  if (targetRoles && targetRoles.length > 0) {
+    filtered = filtered.map(job => {
+      const roleMatch = targetRoles.some(role => 
+        job.title.toLowerCase().includes(role.toLowerCase()) ||
+        role.toLowerCase().includes(job.title.toLowerCase())
+      );
+      return {
+        ...job,
+        matchScore: roleMatch ? Math.min(100, job.matchScore + 5) : job.matchScore
+      };
+    });
+  }
+
+  // Sort by match score
+  filtered.sort((a, b) => b.matchScore - a.matchScore);
+
+  // Return top 15
+  return filtered.slice(0, 15);
+}
+
+// ============================================================================
+// API ENDPOINTS
+// ============================================================================
+
+app.get('/api/health', (req, res) => {
+  res.json({ 
+    status: 'ok', 
+    version: '7.0.0',
+    features: ['autofill', 'job-status-checking', 'location-filtering', 'direct-apply']
+  });
+});
+
+/**
+ * Main analyze resume endpoint
+ */
+app.post('/api/analyze-resume', upload.single('resume'), async (req, res) => {
+  try {
+    const { targetRoles = '', location = '', email = '' } = req.body;
+
+    if (!req.file) {
+      return res.status(400).json({ error: 'No resume uploaded' });
+    }
+
+    console.log(`\n${'='.repeat(50)}`);
+    console.log(`ANALYZING RESUME`);
+    console.log(`${'='.repeat(50)}\n`);
+
+    // Read file
+    const fileContent = fs.readFileSync(req.file.path, 'utf8');
+    fs.unlinkSync(req.file.path);
+
+    // Parse resume with Claude
+    console.log('📄 Parsing resume with Claude...');
+    const userProfile = await analyzeResumeWithClaude(fileContent);
+
+    // Load user preferences if email provided
+    let savedPrefs = null;
+    if (email) {
+      savedPrefs = loadUserPreferences(email);
+    }
+
+    // Use provided target roles or extract from resume
+    let targetRolesList = targetRoles
+      .split('\n')
+      .filter(r => r.trim());
+
+    if (targetRolesList.length === 0 && userProfile.targetRoles) {
+      targetRolesList = userProfile.targetRoles;
+      console.log('📌 Auto-filled target roles from resume');
+    }
+
+    // Generate job matches
+    console.log('🔍 Generating job matches...');
+    let jobMatches = generateJobMatches(userProfile, targetRolesList, location);
+
+    // Check job status (filter closed jobs)
+    console.log('✅ Checking job status...');
+    jobMatches = await filterClosedJobs(jobMatches);
+
+    // Save preferences if email provided
+    if (email) {
+      saveUserPreferences(email, {
+        targetRoles: targetRolesList,
+        location: location,
+        lastAnalyzed: new Date().toISOString(),
+        profileExtracted: {
+          name: userProfile.name,
+          currentRole: userProfile.currentRole
+        }
+      });
+    }
+
+    console.log(`✅ Found ${jobMatches.filter(j => j.acceptingApplications).length} active jobs\n`);
+
+    return res.json({
+      success: true,
+      userProfile: userProfile,
+      topMatches: jobMatches.map(job => ({
+        id: job.id,
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        locationType: job.locationType,
+        salary: job.salary,
+        matchScore: job.matchScore,
+        culture: job.culture,
+        glassdoor: job.glassdoor,
+        linkedinUrl: job.linkedinUrl,
+        acceptingApplications: job.acceptingApplications,
+        statusReason: job.statusReason,
+        fitReasoning: `${job.matchScore}% match based on your skills and experience`
+      })),
+      totalMatches: jobMatches.length,
+      activeMatches: jobMatches.filter(j => j.acceptingApplications).length
+    });
+
+  } catch (error) {
+    console.error('Error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Generate report for selected jobs
+ */
+app.post('/api/generate-report', async (req, res) => {
+  try {
+    const { userProfile, selectedJobs, email } = req.body;
+
+    if (!selectedJobs || selectedJobs.length === 0) {
+      return res.status(400).json({ error: 'No jobs selected' });
+    }
+
+    console.log(`\n📋 Generating report for ${selectedJobs.length} jobs...\n`);
+
+    // Generate report data
+    const report = {
+      candidateName: userProfile.name,
+      email: email,
+      generatedDate: new Date().toLocaleDateString(),
+      summary: `This report contains detailed analysis of ${selectedJobs.length} job opportunities matched to your profile.`,
+      opportunities: selectedJobs.map(job => ({
+        jobTitle: job.title,
+        company: job.company,
+        matchScore: job.matchScore,
+        location: job.location,
+        locationType: job.locationType,
+        salary: job.salary,
+        culture: job.culture,
+        glassdoor: job.glassdoor,
+        whyGoodFit: `This role is ${job.matchScore}% match for you based on your ${userProfile.yearsExperience} years of experience and expertise in ${userProfile.skills.slice(0, 2).join(', ')}.`,
+        nextSteps: job.acceptingApplications 
+          ? ['Apply directly from the portal', 'Prepare resume customization', 'Research company culture']
+          : ['This position is no longer accepting applications', 'Check back for new openings']
+      }))
+    };
+
+    // Save report to file
+    const reportId = `report_${Date.now()}_${email.replace(/[^a-z0-9]/gi, '_')}`;
+    const reportFile = `data/${reportId}.json`;
+
+    if (!fs.existsSync('data')) {
+      fs.mkdirSync('data');
+    }
+
+    fs.writeFileSync(reportFile, JSON.stringify(report, null, 2));
+
+    console.log(`✅ Report saved: ${reportId}\n`);
+
+    return res.json({
+      success: true,
+      report: report,
+      reportId: reportId,
+      downloadUrl: `/api/download-report/${reportId}`,
+      message: 'Report generated successfully!'
+    });
+
+  } catch (error) {
+    console.error('Report error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Download generated report
+ */
+app.get('/api/download-report/:reportId', (req, res) => {
+  try {
+    const reportFile = `data/${req.params.reportId}.json`;
+
+    if (!fs.existsSync(reportFile)) {
+      return res.status(404).json({ error: 'Report not found' });
+    }
+
+    const report = JSON.parse(fs.readFileSync(reportFile, 'utf-8'));
+
+    // Convert to pretty JSON for download
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="recruitment-report-${req.params.reportId}.json"`);
+    res.send(JSON.stringify(report, null, 2));
+
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Get user preferences (for autofill on return visit)
+ */
+app.get('/api/user-preferences/:email', (req, res) => {
+  try {
+    const prefs = loadUserPreferences(decodeURIComponent(req.params.email));
+
+    if (!prefs) {
+      return res.status(404).json({ message: 'No saved preferences' });
+    }
+
+    return res.json({
+      success: true,
+      preferences: prefs
+    });
+
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Error handling
+app.use((err, req, res, next) => {
+  console.error('Server error:', err);
+  res.status(500).json({ error: 'Server error' });
+});
+
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => {
+  console.log(`\n╔════════════════════════════════════════════════════╗`);
+  console.log(`║   RECRUITMENT AI AGENT v7.0 - Enhanced Features   ║`);
+  console.log(`╚════════════════════════════════════════════════════╝\n`);
+  console.log(`✅ Server running on http://localhost:${PORT}`);
+  console.log(`🎯 Features:`);
+  console.log(`   • Resume autofill`);
+  console.log(`   • Location filtering (Remote, Hybrid, On-site)`);
+  console.log(`   • Job status checking`);
+  console.log(`   • Direct LinkedIn apply redirects`);
+  console.log(`   • User preference saving\n`);
+});
+
+module.exports = app;

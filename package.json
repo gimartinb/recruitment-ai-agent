@@ -1,0 +1,47 @@
+{
+  "name": "recruitment-ai-agent",
+  "version": "1.0.0",
+  "description": "AI-powered recruitment agent using Claude, company research, LinkedIn mapping, and personalized job search strategies",
+  "main": "src/backend/recruitment-agent-service.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/backend/recruitment-agent-service.js",
+    "backend": "node src/backend/recruitment-agent-service.js",
+    "demo": "node demo.js",
+    "demo:watch": "nodemon demo.js",
+    "interactive": "node interactive.js",
+    "dev": "nodemon src/backend/recruitment-agent-service.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "ai",
+    "recruitment",
+    "claude",
+    "job-search",
+    "anthropic",
+    "career",
+    "agent",
+    "infrastructure"
+  ],
+  "author": "Gmoney",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YOUR_USERNAME/recruitment-ai-agent.git"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.24.3",
+    "axios": "^1.6.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
+    "express": "^4.22.1",
+    "multer": "^2.0.2"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
+  },
+  "engines": {
+    "node": ">=16.0.0",
+    "npm": ">=8.0.0"
+  }
+}

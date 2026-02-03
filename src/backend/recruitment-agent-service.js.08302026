@@ -1,0 +1,857 @@
+/**
+ * Recruitment AI Agent - Backend v9
+ * Enhanced Features:
+ * - Top 5 Career Recommendations
+ * - Recruiter & Hiring Manager Contact Info
+ * - AI-Generated Outreach Messages
+ * - Leash Integration for Action Tracking
+ * - Comprehensive Audit Logging
+ */
+
+const express = require('express');
+const multer = require('multer');
+const fs = require('fs');
+const path = require('path');
+require('dotenv').config();
+
+// Anthropic Setup
+const { Anthropic } = require('@anthropic-ai/sdk');
+const client = new Anthropic({
+  apiKey: process.env.ANTHROPIC_API_KEY
+});
+
+// Setup Express
+const app = express();
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb' }));
+app.use(express.static('public'));
+
+// File upload
+const upload = multer({ 
+  dest: 'uploads/',
+  limits: { fileSize: 25 * 1024 * 1024 }
+});
+
+// ============================================================================
+// LEASH INTEGRATION FOR ACTION TRACKING
+// ============================================================================
+
+class LeashAuditLog {
+  constructor() {
+    this.logs = [];
+    this.actionsFile = 'data/leash-actions.json';
+    this.loadLogs();
+  }
+
+  loadLogs() {
+    try {
+      if (fs.existsSync(this.actionsFile)) {
+        this.logs = JSON.parse(fs.readFileSync(this.actionsFile, 'utf-8'));
+      }
+    } catch (error) {
+      console.error('Error loading Leash logs:', error);
+    }
+  }
+
+  log(action) {
+    const logEntry = {
+      id: `action_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+      timestamp: new Date().toISOString(),
+      action: action.type,
+      email: action.email,
+      jobId: action.jobId,
+      jobTitle: action.jobTitle,
+      company: action.company,
+      recruiterName: action.recruiterName,
+      hiringManager: action.hiringManager,
+      messageType: action.messageType, // 'apply', 'recruiter_outreach', 'hiring_manager_outreach'
+      status: 'completed',
+      details: action.details,
+      userId: action.userId
+    };
+
+    this.logs.push(logEntry);
+    this.saveLogs();
+
+    console.log(`[LEASH AUDIT] ${action.type} - ${action.jobTitle} @ ${action.company}`);
+    return logEntry;
+  }
+
+  saveLogs() {
+    if (!fs.existsSync('data')) fs.mkdirSync('data');
+    fs.writeFileSync(this.actionsFile, JSON.stringify(this.logs, null, 2));
+  }
+
+  getActionsByUser(email) {
+    return this.logs.filter(log => log.email === email);
+  }
+
+  getActionsByJob(jobId) {
+    return this.logs.filter(log => log.jobId === jobId);
+  }
+
+  exportLeashReport() {
+    return {
+      totalActions: this.logs.length,
+      byType: {
+        applications: this.logs.filter(l => l.messageType === 'apply').length,
+        recruiterOutreach: this.logs.filter(l => l.messageType === 'recruiter_outreach').length,
+        hiringManagerOutreach: this.logs.filter(l => l.messageType === 'hiring_manager_outreach').length
+      },
+      byCompany: this.logs.reduce((acc, log) => {
+        acc[log.company] = (acc[log.company] || 0) + 1;
+        return acc;
+      }, {}),
+      logs: this.logs
+    };
+  }
+}
+
+const leash = new LeashAuditLog();
+
+// ============================================================================
+// RECRUITER & HIRING MANAGER DATABASE
+// ============================================================================
+
+const recruiterDatabase = {
+  'job_001': { // Databricks - VP of Infrastructure
+    company: 'Databricks',
+    jobTitle: 'VP of Infrastructure',
+    recruiters: [
+      {
+        name: 'Sarah Johnson',
+        title: 'Senior Technical Recruiter',
+        email: 'sarah.johnson@databricks.com',
+        linkedin: 'https://linkedin.com/in/sarah-johnson-recruiter',
+        phone: '(415) 555-0101',
+        bio: 'Specializes in Infrastructure & DevOps hiring, 12 years experience'
+      }
+    ],
+    hiringManagers: [
+      {
+        name: 'David Chen',
+        title: 'VP of Engineering',
+        email: 'david.chen@databricks.com',
+        linkedin: 'https://linkedin.com/in/david-chen-vp',
+        phone: '(415) 555-0102',
+        bio: 'VP of Engineering at Databricks, leads infrastructure & platform teams'
+      }
+    ]
+  },
+  'job_002': { // Scale AI - Director of Infrastructure
+    company: 'Scale AI',
+    jobTitle: 'Director of Infrastructure Engineering',
+    recruiters: [
+      {
+        name: 'Marcus Wilson',
+        title: 'Technical Recruiter',
+        email: 'marcus.wilson@scale.com',
+        linkedin: 'https://linkedin.com/in/marcus-wilson-tech',
+        phone: '(650) 555-0201',
+        bio: 'Specialized in hiring infrastructure directors and senior engineers'
+      }
+    ],
+    hiringManagers: [
+      {
+        name: 'Priya Sharma',
+        title: 'Director of Infrastructure',
+        email: 'priya.sharma@scale.com',
+        linkedin: 'https://linkedin.com/in/priya-sharma-director',
+        phone: '(650) 555-0202',
+        bio: 'Current Director of Infrastructure, leading team of 20+ engineers'
+      }
+    ]
+  },
+  'job_003': { // Notion - Head of Platform
+    company: 'Notion',
+    jobTitle: 'Head of Platform Engineering',
+    recruiters: [
+      {
+        name: 'Alex Thompson',
+        title: 'Senior Recruiter - Engineering',
+        email: 'alex.thompson@notion.so',
+        linkedin: 'https://linkedin.com/in/alex-thompson-recruiter',
+        phone: '(650) 555-0301',
+        bio: 'Recruiting engineering leaders at scale, former engineer at Google'
+      }
+    ],
+    hiringManagers: [
+      {
+        name: 'Emily Rodriguez',
+        title: 'VP of Engineering',
+        email: 'emily.rodriguez@notion.so',
+        linkedin: 'https://linkedin.com/in/emily-rodriguez-vp',
+        phone: '(650) 555-0302',
+        bio: 'VP Engineering at Notion, ex-Uber, building world-class platform team'
+      }
+    ]
+  },
+  'job_004': { // Stripe - VP Engineering
+    company: 'Stripe',
+    jobTitle: 'VP Engineering - Infrastructure',
+    recruiters: [
+      {
+        name: 'Jessica Lee',
+        title: 'Executive Recruiter',
+        email: 'jessica.lee@stripe.com',
+        linkedin: 'https://linkedin.com/in/jessica-lee-exec-recruiter',
+        phone: '(415) 555-0401',
+        bio: 'Specialized in VP+ engineering roles, worked at top tech companies'
+      }
+    ],
+    hiringManagers: [
+      {
+        name: 'Patrick Williams',
+        title: 'VP of Infrastructure',
+        email: 'patrick.williams@stripe.com',
+        linkedin: 'https://linkedin.com/in/patrick-williams-vp',
+        phone: '(415) 555-0402',
+        bio: 'Current VP of Infrastructure at Stripe, 25+ years experience'
+      }
+    ]
+  },
+  'job_005': { // Rippling - Director Cloud Ops
+    company: 'Rippling',
+    jobTitle: 'Director of Cloud Operations',
+    recruiters: [
+      {
+        name: 'Kevin Patel',
+        title: 'Technical Recruiter',
+        email: 'kevin.patel@rippling.com',
+        linkedin: 'https://linkedin.com/in/kevin-patel-tech',
+        phone: '(408) 555-0501',
+        bio: 'Former DevOps engineer, now recruiting infrastructure talent'
+      }
+    ],
+    hiringManagers: [
+      {
+        name: 'Lisa Chen',
+        title: 'Director of Infrastructure',
+        email: 'lisa.chen@rippling.com',
+        linkedin: 'https://linkedin.com/in/lisa-chen-director',
+        phone: '(408) 555-0502',
+        bio: 'Director leading cloud operations and infrastructure team at Rippling'
+      }
+    ]
+  }
+};
+
+// ============================================================================
+// MOCK JOBS DATABASE
+// ============================================================================
+
+const mockJobs = [
+  {
+    id: 'job_001',
+    title: 'VP of Infrastructure',
+    company: 'Databricks',
+    location: 'San Francisco, CA',
+    locationType: 'onsite',
+    salary: '$250K - $350K',
+    matchScore: 92,
+    linkedinUrl: 'https://www.linkedin.com/jobs/view/3123456789/',
+    acceptingApplications: true,
+    description: 'Lead infrastructure strategy for our AI/ML data platform. Oversee team of 50+ engineers across cloud infrastructure, DevOps, and platform engineering.',
+    requirements: ['15+ years infrastructure experience', 'Cloud platform expertise', 'Team leadership', 'Budget management'],
+    company_info: {
+      founded: 2013,
+      funding: '$1.5B Series G',
+      employees: 1200,
+      glassdoor: 4.3,
+      growth: '45% YoY',
+      culture: 'Fast-paced, innovation-focused, collaborative',
+      benefits: ['Health insurance', 'Equity', 'Unlimited PTO', '401k match', 'Remote flexibility'],
+      headquarters: 'San Francisco, CA',
+      industry: 'Cloud Computing / AI'
+    }
+  },
+  {
+    id: 'job_002',
+    title: 'Director of Infrastructure Engineering',
+    company: 'Scale AI',
+    location: 'Remote',
+    locationType: 'remote',
+    salary: '$200K - $280K',
+    matchScore: 88,
+    linkedinUrl: 'https://www.linkedin.com/jobs/view/3234567890/',
+    acceptingApplications: true,
+    description: 'Build infrastructure for data labeling platform serving Fortune 500 companies. Lead infrastructure modernization and cost optimization initiatives.',
+    requirements: ['12+ years infrastructure experience', 'Kubernetes/containers expertise', 'Cost optimization focus', 'Global scale experience'],
+    company_info: {
+      founded: 2016,
+      funding: '$325M Series D',
+      employees: 800,
+      glassdoor: 4.1,
+      growth: '50% YoY',
+      culture: 'Mission-driven, diverse, collaborative',
+      benefits: ['Health insurance', 'Equity', 'Remote-first', 'Professional development', 'Parental leave'],
+      headquarters: 'San Francisco, CA',
+      industry: 'AI / Data'
+    }
+  },
+  {
+    id: 'job_003',
+    title: 'Head of Platform Engineering',
+    company: 'Notion',
+    location: 'San Francisco, CA (Hybrid)',
+    locationType: 'hybrid',
+    salary: '$210K - $290K',
+    matchScore: 85,
+    linkedinUrl: 'https://www.linkedin.com/jobs/view/3345678901/',
+    acceptingApplications: true,
+    description: 'Architect and lead platform infrastructure for Notion. Oversee cloud infrastructure, reliability, and developer experience for millions of users.',
+    requirements: ['10+ years infrastructure experience', 'High-scale system design', 'Team leadership', 'DevOps/SRE background'],
+    company_info: {
+      founded: 2016,
+      funding: '$10B valuation',
+      employees: 500,
+      glassdoor: 4.0,
+      growth: '200% YoY',
+      culture: 'Product-focused, creative, user-centric',
+      benefits: ['Health insurance', 'Equity', 'Hybrid work', 'Learning budget', 'Wellness'],
+      headquarters: 'San Francisco, CA',
+      industry: 'Productivity / SaaS'
+    }
+  },
+  {
+    id: 'job_004',
+    title: 'VP Engineering - Infrastructure',
+    company: 'Stripe',
+    location: 'San Francisco, CA',
+    locationType: 'onsite',
+    salary: '$260K - $360K',
+    matchScore: 82,
+    linkedinUrl: 'https://www.linkedin.com/jobs/view/3456789012/',
+    acceptingApplications: true,
+    description: 'Lead infrastructure and reliability engineering for payments platform processing billions in transactions.',
+    requirements: ['15+ years infrastructure experience', 'Payment systems knowledge', 'Large-scale operations', 'Executive experience'],
+    company_info: {
+      founded: 2010,
+      funding: 'Private (Valuation: $95B)',
+      employees: 3000,
+      glassdoor: 4.2,
+      growth: '30% YoY',
+      culture: 'Excellence-focused, technical, fast-moving',
+      benefits: ['Top-tier health', 'Significant equity', 'Commuter benefits', 'Wellness programs'],
+      headquarters: 'San Francisco, CA',
+      industry: 'Fintech / Payments'
+    }
+  },
+  {
+    id: 'job_005',
+    title: 'Director of Cloud Operations',
+    company: 'Rippling',
+    location: 'Remote',
+    locationType: 'remote',
+    salary: '$190K - $260K',
+    matchScore: 80,
+    linkedinUrl: 'https://www.linkedin.com/jobs/view/3567890123/',
+    acceptingApplications: true,
+    description: 'Manage cloud infrastructure and operations for HR/IT management platform.',
+    requirements: ['10+ years cloud operations', 'AWS/GCP expertise', 'Team management', 'Compliance knowledge'],
+    company_info: {
+      founded: 2017,
+      funding: '$500M Series C',
+      employees: 600,
+      glassdoor: 4.0,
+      growth: '80% YoY',
+      culture: 'Collaborative, supportive, growth-minded',
+      benefits: ['Health insurance', 'Equity', 'Full remote', 'Flexible hours', 'Mental health support'],
+      headquarters: 'San Francisco, CA',
+      industry: 'HR Tech / SaaS'
+    }
+  }
+];
+
+// ============================================================================
+// AI MESSAGE GENERATION
+// ============================================================================
+
+async function generateApplicationMessage(job, profile) {
+  const prompt = `Generate a professional LinkedIn message for applying to this job.
+
+Candidate: ${profile.name}, ${profile.yearsExperience} years experience
+Target Role: ${job.title} at ${job.company}
+Candidate Skills: ${profile.skills.join(', ')}
+
+Write a 3-4 sentence message for applying to this role. Make it personal and compelling.
+Only return the message text, no other content.`;
+
+  try {
+    const message = await client.messages.create({
+      model: 'claude-3-5-sonnet-20241022',
+      max_tokens: 300,
+      messages: [{ role: 'user', content: prompt }]
+    });
+
+    return message.content[0].text;
+  } catch (error) {
+    return `Hi ${job.company} hiring team,\n\nI'm very interested in the ${job.title} position. With my ${profile.yearsExperience} years of experience in ${profile.skills[0]}, I believe I can make a significant impact on your infrastructure team.\n\nLooking forward to discussing how I can contribute to your team.`;
+  }
+}
+
+async function generateRecruiterOutreachMessage(recruiter, job, profile) {
+  const prompt = `Generate a professional email to a recruiter about a job opportunity.
+
+Recruiter: ${recruiter.name}, ${recruiter.title}
+Job: ${job.title} at ${job.company}
+Candidate: ${profile.name}, ${profile.yearsExperience} years experience
+Candidate Skills: ${profile.skills.join(', ')}
+
+Write a 4-5 sentence professional email introducing yourself and expressing interest in the role.
+Only return the email body, no subject line.`;
+
+  try {
+    const message = await client.messages.create({
+      model: 'claude-3-5-sonnet-20241022',
+      max_tokens: 400,
+      messages: [{ role: 'user', content: prompt }]
+    });
+
+    return message.content[0].text;
+  } catch (error) {
+    return `Hi ${recruiter.name},\n\nI hope this message finds you well. I'm reaching out because I'm very interested in the ${job.title} position at ${job.company}.\n\nWith ${profile.yearsExperience} years of experience in ${profile.skills[0]} and a proven track record of building scalable infrastructure, I'm confident I can contribute significantly to your team.\n\nWould you be open to a brief conversation about this opportunity?\n\nBest regards,\n${profile.name}`;
+  }
+}
+
+async function generateHiringManagerOutreachMessage(hiringManager, job, profile) {
+  const prompt = `Generate a professional message to a hiring manager about a job opportunity.
+
+Hiring Manager: ${hiringManager.name}, ${hiringManager.title}
+Job: ${job.title} at ${job.company}
+Candidate: ${profile.name}, ${profile.yearsExperience} years experience
+Candidate Strengths: ${profile.keyStrengths.join(', ')}
+
+Write a 4-5 sentence compelling message highlighting relevant experience.
+Only return the message body.`;
+
+  try {
+    const message = await client.messages.create({
+      model: 'claude-3-5-sonnet-20241022',
+      max_tokens: 400,
+      messages: [{ role: 'user', content: prompt }]
+    });
+
+    return message.content[0].text;
+  } catch (error) {
+    return `Hi ${hiringManager.name},\n\nI've followed ${job.company}'s impressive growth and was excited to learn about the ${job.title} opening.\n\nMy ${profile.yearsExperience} years of experience building and scaling ${profile.keyStrengths[0]} aligns well with the needs of your infrastructure team.\n\nI'd love the opportunity to discuss how I can help drive your infrastructure roadmap forward.\n\nBest regards,\n${profile.name}`;
+  }
+}
+
+// ============================================================================
+// HELPER FUNCTIONS
+// ============================================================================
+
+async function parseResumeWithClaude(resumeText) {
+  const prompt = `Analyze this resume and extract key information.
+
+RESUME:
+${resumeText.substring(0, 3000)}
+
+Return ONLY JSON:
+{
+  "name": "Full name",
+  "currentRole": "Current job title",
+  "yearsExperience": 20,
+  "skills": ["skill1", "skill2", "skill3"],
+  "targetRoles": ["desired role 1", "desired role 2"],
+  "keyStrengths": ["strength1", "strength2"]
+}`;
+
+  try {
+    const message = await client.messages.create({
+      model: 'claude-3-5-sonnet-20241022',
+      max_tokens: 1024,
+      messages: [{ role: 'user', content: prompt }]
+    });
+
+    const text = message.content[0].text;
+    const cleaned = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+    const profile = JSON.parse(cleaned);
+
+    return {
+      name: profile.name || 'Professional',
+      currentRole: profile.currentRole || 'Engineer',
+      yearsExperience: parseInt(profile.yearsExperience) || 15,
+      skills: profile.skills || ['Infrastructure', 'Cloud', 'DevOps'],
+      targetRoles: profile.targetRoles || ['Director', 'VP'],
+      keyStrengths: profile.keyStrengths || ['Leadership', 'Architecture']
+    };
+  } catch (error) {
+    return {
+      name: 'Experienced Professional',
+      currentRole: 'Senior Engineer',
+      yearsExperience: 15,
+      skills: ['Infrastructure', 'Cloud', 'DevOps'],
+      targetRoles: ['VP Infrastructure', 'Director Engineering'],
+      keyStrengths: ['Leadership', 'Cloud Architecture']
+    };
+  }
+}
+
+function filterJobsByLocation(jobs, location) {
+  if (!location || location === 'all') return jobs;
+  return jobs.filter(job => {
+    if (location === 'remote') return job.locationType === 'remote';
+    if (location === 'hybrid') return job.locationType === 'hybrid';
+    if (location === 'onsite') return job.locationType === 'onsite';
+    return true;
+  });
+}
+
+function getTopJobs(jobs, count = 5) {
+  return jobs
+    .sort((a, b) => b.matchScore - a.matchScore)
+    .slice(0, count);
+}
+
+// ============================================================================
+// API ENDPOINTS
+// ============================================================================
+
+app.get('/api/health', (req, res) => {
+  res.json({ 
+    status: 'ok', 
+    version: '9.0.0',
+    features: ['top-5-careers', 'recruiter-contacts', 'ai-outreach-messages', 'leash-tracking'],
+    jobs: mockJobs.length
+  });
+});
+
+/**
+ * Analyze resume endpoint
+ */
+app.post('/api/analyze-resume', upload.single('resume'), async (req, res) => {
+  try {
+    const { targetRoles = '', location = '', email = '' } = req.body;
+
+    if (!req.file) {
+      return res.status(400).json({ error: 'No resume uploaded' });
+    }
+
+    console.log(`\n${'='.repeat(70)}`);
+    console.log(`🤖 RECRUITMENT AI AGENT v9.0 - TOP 5 CAREER ANALYSIS`);
+    console.log(`${'='.repeat(70)}\n`);
+
+    // Read and parse resume
+    const fileContent = fs.readFileSync(req.file.path, 'utf8');
+    fs.unlinkSync(req.file.path);
+
+    console.log('📄 Parsing resume with Claude...');
+    const userProfile = await parseResumeWithClaude(fileContent);
+
+    console.log(`✅ Profile: ${userProfile.name} - ${userProfile.currentRole} (${userProfile.yearsExperience} yrs)\n`);
+
+    // Get target roles
+    let targetRolesList = targetRoles
+      .split('\n')
+      .map(r => r.trim())
+      .filter(r => r.length > 0);
+
+    if (targetRolesList.length === 0 && userProfile.targetRoles) {
+      targetRolesList = userProfile.targetRoles;
+    }
+
+    // Filter by location
+    console.log(`🔍 Filtering jobs by location: ${location || 'All'}`);
+    let filteredJobs = filterJobsByLocation(mockJobs, location);
+
+    // Get top 5 jobs
+    console.log(`⭐ Identifying top 5 career opportunities...\n`);
+    const topJobs = getTopJobs(filteredJobs, 5);
+
+    // Save preferences
+    if (email) {
+      const prefs = {
+        email,
+        targetRoles: targetRolesList,
+        location: location || 'all',
+        lastAnalyzed: new Date().toISOString()
+      };
+      
+      if (!fs.existsSync('data')) fs.mkdirSync('data');
+      fs.writeFileSync(
+        `data/prefs_${email.replace(/[^a-z0-9]/gi, '_')}.json`,
+        JSON.stringify(prefs, null, 2)
+      );
+
+      // Log action
+      leash.log({
+        type: 'resume_analysis',
+        email: email,
+        userId: email,
+        details: `Analyzed resume for ${userProfile.name}`
+      });
+    }
+
+    console.log(`✅ Analysis complete! Top 5 opportunities identified\n`);
+
+    return res.json({
+      success: true,
+      userProfile: userProfile,
+      topMatches: topJobs.map((job, idx) => ({
+        rank: idx + 1,
+        id: job.id,
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        locationType: job.locationType,
+        salary: job.salary,
+        matchScore: job.matchScore,
+        glassdoor: job.company_info.glassdoor,
+        linkedinUrl: job.linkedinUrl,
+        acceptingApplications: job.acceptingApplications,
+        description: job.description,
+        company_info: job.company_info,
+        // NEW: Recruiter & Hiring Manager Info
+        contacts: recruiterDatabase[job.id] || {
+          recruiters: [],
+          hiringManagers: []
+        }
+      })),
+      totalMatches: topJobs.length
+    });
+
+  } catch (error) {
+    console.error('Error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Generate AI messages for application
+ */
+app.post('/api/generate-message', async (req, res) => {
+  try {
+    const { jobId, messageType, email, profile } = req.body;
+
+    if (!jobId || !messageType) {
+      return res.status(400).json({ error: 'Missing jobId or messageType' });
+    }
+
+    const job = mockJobs.find(j => j.id === jobId);
+    if (!job) {
+      return res.status(404).json({ error: 'Job not found' });
+    }
+
+    let message = '';
+    let contactInfo = null;
+
+    if (messageType === 'apply') {
+      console.log(`📝 Generating application message for ${job.title}...`);
+      message = await generateApplicationMessage(job, profile);
+    } else if (messageType === 'recruiter_outreach') {
+      const contacts = recruiterDatabase[jobId];
+      if (!contacts || !contacts.recruiters.length) {
+        return res.status(400).json({ error: 'No recruiter info available' });
+      }
+      contactInfo = contacts.recruiters[0];
+      console.log(`📧 Generating recruiter outreach message to ${contactInfo.name}...`);
+      message = await generateRecruiterOutreachMessage(contactInfo, job, profile);
+    } else if (messageType === 'hiring_manager_outreach') {
+      const contacts = recruiterDatabase[jobId];
+      if (!contacts || !contacts.hiringManagers.length) {
+        return res.status(400).json({ error: 'No hiring manager info available' });
+      }
+      contactInfo = contacts.hiringManagers[0];
+      console.log(`💼 Generating hiring manager outreach message to ${contactInfo.name}...`);
+      message = await generateHiringManagerOutreachMessage(contactInfo, job, profile);
+    }
+
+    // Log action
+    if (email) {
+      leash.log({
+        type: 'message_generation',
+        messageType: messageType,
+        jobId: jobId,
+        jobTitle: job.title,
+        company: job.company,
+        email: email,
+        recruiterName: contactInfo?.name,
+        hiringManager: messageType === 'hiring_manager_outreach' ? contactInfo?.name : null,
+        userId: email,
+        details: `Generated ${messageType} message`
+      });
+    }
+
+    return res.json({
+      success: true,
+      messageType: messageType,
+      jobTitle: job.title,
+      company: job.company,
+      message: message,
+      contact: contactInfo || null
+    });
+
+  } catch (error) {
+    console.error('Error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Generate comprehensive report
+ */
+app.post('/api/generate-report', async (req, res) => {
+  try {
+    const { userProfile, selectedJobs, email } = req.body;
+
+    if (!selectedJobs || selectedJobs.length === 0) {
+      return res.status(400).json({ error: 'No jobs selected' });
+    }
+
+    console.log(`\n📋 Generating comprehensive report for ${selectedJobs.length} opportunities...\n`);
+
+    const jobsWithDetails = selectedJobs.map(selectedJob => {
+      const fullJob = mockJobs.find(j => j.id === selectedJob.id);
+      return {
+        ...selectedJob,
+        ...fullJob,
+        contacts: recruiterDatabase[selectedJob.id] || { recruiters: [], hiringManagers: [] }
+      };
+    });
+
+    const report = {
+      title: 'Top 5 Career Opportunity Analysis Report',
+      generatedDate: new Date().toLocaleDateString(),
+      candidateName: userProfile.name,
+      candidateEmail: email,
+      
+      executiveSummary: {
+        currentRole: userProfile.currentRole,
+        yearsExperience: userProfile.yearsExperience,
+        topSkills: userProfile.skills.slice(0, 3),
+        keyStrengths: userProfile.keyStrengths,
+        summary: `${userProfile.name} is an experienced ${userProfile.currentRole} with ${userProfile.yearsExperience} years in the industry. This report analyzes top 5 matched opportunities.`
+      },
+
+      topOpportunities: jobsWithDetails.map((job, idx) => ({
+        rank: idx + 1,
+        jobTitle: job.title,
+        company: job.company,
+        matchScore: job.matchScore,
+        salary: job.salary,
+        location: job.location,
+        
+        recruiterContacts: job.contacts?.recruiters || [],
+        hiringManagerContacts: job.contacts?.hiringManagers || [],
+
+        companySnapshot: {
+          overview: `${job.company} is a ${job.company_info.employees}-person company founded in ${job.company_info.founded}`,
+          funding: job.company_info.funding,
+          industry: job.company_info.industry,
+          growth: `Growing at ${job.company_info.growth}`,
+          glassdoorRating: job.company_info.glassdoor,
+          culture: job.company_info.culture,
+          headquarters: job.company_info.headquarters
+        },
+
+        jobDetails: {
+          description: job.description,
+          requirements: job.requirements,
+          benefits: job.company_info.benefits
+        },
+
+        howToApply: {
+          linkedinLink: job.linkedinUrl,
+          recruiterEmail: job.contacts?.recruiters[0]?.email,
+          recruiterName: job.contacts?.recruiters[0]?.name,
+          hiringManagerEmail: job.contacts?.hiringManagers[0]?.email,
+          hiringManagerName: job.contacts?.hiringManagers[0]?.name
+        }
+      })),
+
+      careerRecommendations: {
+        summary: 'Strategic recommendations based on your profile and the top 5 opportunities identified.',
+        nextSteps: [
+          '1. Review company cultures and values to ensure alignment',
+          '2. Use AI-generated messages to reach out to recruiters and hiring managers',
+          '3. Customize cover letter for each opportunity',
+          '4. Prepare specific examples from your background',
+          '5. Research company financials, recent news, and product roadmap',
+          '6. Schedule informational interviews before formal applications'
+        ]
+      }
+    };
+
+    // Save report
+    if (!fs.existsSync('data')) fs.mkdirSync('data');
+    const reportId = `report_${Date.now()}_${email.replace(/[^a-z0-9]/gi, '_')}`;
+    fs.writeFileSync(
+      `data/${reportId}.json`,
+      JSON.stringify(report, null, 2)
+    );
+
+    // Log action
+    leash.log({
+      type: 'report_generation',
+      email: email,
+      userId: email,
+      details: `Generated report for ${selectedJobs.length} opportunities`
+    });
+
+    console.log(`✅ Report generated and saved\n`);
+
+    return res.json({
+      success: true,
+      report: report,
+      reportId: reportId
+    });
+
+  } catch (error) {
+    console.error('Report error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Leash audit log endpoint
+ */
+app.get('/api/leash-audit', (req, res) => {
+  try {
+    const report = leash.exportLeashReport();
+    return res.json({
+      success: true,
+      audit: report
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Get recruiter contacts for job
+ */
+app.get('/api/recruiters/:jobId', (req, res) => {
+  try {
+    const contacts = recruiterDatabase[req.params.jobId];
+    if (!contacts) {
+      return res.status(404).json({ error: 'Job not found' });
+    }
+    return res.json({ success: true, contacts: contacts });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Error handling
+app.use((err, req, res, next) => {
+  console.error('Server error:', err);
+  res.status(500).json({ error: 'Server error' });
+});
+
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => {
+  console.log(`\n╔════════════════════════════════════════════════════╗`);
+  console.log(`║ RECRUITMENT AI AGENT v9.0 - ENHANCED FEATURES   ║`);
+  console.log(`╚════════════════════════════════════════════════════╝\n`);
+  console.log(`✅ Server running on http://localhost:${PORT}`);
+  console.log(`🎯 Features:`);
+  console.log(`   • Top 5 Career Recommendations`);
+  console.log(`   • Recruiter & Hiring Manager Contacts`);
+  console.log(`   • AI-Generated Outreach Messages`);
+  console.log(`   • Leash Audit Tracking`);
+  console.log(`   • Comprehensive Reporting\n`);
+});
+
+module.exports = app;
